@@ -23,6 +23,8 @@
 
 `python part_a_clean.py`
 
+Copy-Item .\outputs\sql_q09_features.csv .\outputs\subscriber_features.csv -Force
+
 ## Part A — Ingest, Validate and Clean
 
 ### A-1. Data Quality Findings
