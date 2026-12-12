@@ -62,6 +62,8 @@ Source: `outputs/imputation_experiment.csv`
 
 ## Part B — Relational Layer and SQL Answers
 
+#TODO implement next
+
 ## Part C — Statistical Analysis
 
 ## Part D — Churn Prediction Model
