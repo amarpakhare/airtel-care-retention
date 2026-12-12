@@ -1,8 +1,12 @@
 from pathlib import Path
-
 import numpy as np
 import pandas as pd
 from schema_check import validate_dataframe
+import hashlib
+import json
+from mock_api import MockTicketAPI
+from part_a_ingest import fetch_all
+import random
 
 DATA_DIR = Path("data")
 CLEAN_DIR = DATA_DIR / "clean"
@@ -443,7 +447,248 @@ def clean_subscribers(raw_df, plans):
     return df, stats, rejected
 
 
+def clean_tickets(valid_subscribers):
+    api = MockTicketAPI()
 
+    rows, _ = fetch_all(
+        api,
+        per_page=50,
+        sleep=lambda s: None
+    )
+
+    df = pd.DataFrame(rows)
+
+    # Identify orphan tickets
+    orphan_mask = ~df["subscriber_id"].isin(
+        valid_subscribers
+    )
+
+    rejected = []
+
+    for ticket_id in df.loc[
+        orphan_mask, "ticket_id"
+    ]:
+        rejected.append({
+            "entity": "ticket",
+            "record_id": ticket_id,
+            "reason": "orphan_subscriber"
+        })
+
+    # Remove orphan tickets
+    df = df.loc[~orphan_mask].copy()
+
+    # Parse ticket creation timestamps
+    df["created_at"] = pd.to_datetime(
+        df["created_at"],
+        errors="coerce",
+        format="mixed"
+    )
+
+    # Ensure deterministic ordering
+    df = (
+        df.sort_values("ticket_id")
+        .reset_index(drop=True)
+    )
+
+    stats = {
+        "tickets_out": len(df),
+        "rejected_tickets": len(rejected)
+    }
+
+    return df, stats, rejected
+
+
+def clean_monthly_usage(valid_subscribers):
+    df = pd.read_csv(
+        DATA_DIR / "monthly_usage.csv",
+        dtype={
+            "subscriber_id": str,
+            "month": str
+        }
+    )
+
+    # Identify orphan usage records
+    orphan_mask = ~df["subscriber_id"].isin(
+        valid_subscribers
+    )
+
+    rejected = []
+
+    for row in df.loc[orphan_mask].itertuples(
+        index=False
+    ):
+        rejected.append({
+            "entity": "monthly_usage",
+            "record_id": (
+                f"{row.subscriber_id}|{row.month}"
+            ),
+            "reason": "orphan_subscriber"
+        })
+
+    # Remove orphan usage records
+    df = df.loc[~orphan_mask].copy()
+
+    df = (
+        df.sort_values(["subscriber_id", "month"])
+        .reset_index(drop=True)
+    )
+
+    stats = {
+        "usage_rows_out": len(df),
+        "rejected_usage_rows": len(rejected)
+    }
+
+    return df, stats, rejected
+
+
+def calculate_sha256(file_path):
+    return hashlib.sha256(
+        file_path.read_bytes()
+    ).hexdigest()
+
+def run_cleaning_pipeline(raw_df, plans):
+    # Clean subscribers
+    subscribers, stats, rejected = clean_subscribers(
+        raw_df,
+        plans
+    )
+
+    valid_subscribers = set(
+        subscribers["subscriber_id"]
+    )
+
+    # Clean tickets
+    tickets, ticket_stats, rejected_tickets = (
+        clean_tickets(valid_subscribers)
+    )
+
+    # Clean monthly usage
+    usage, usage_stats, rejected_usage = (
+        clean_monthly_usage(valid_subscribers)
+    )
+
+    # Combine statistics
+    stats.update(ticket_stats)
+    stats.update(usage_stats)
+
+    # Combine rejected records
+    rejected.extend(rejected_tickets)
+    rejected.extend(rejected_usage)
+
+    # Export clean datasets
+    subscribers.to_csv(
+        CLEAN_DIR / "subscribers.csv",
+        index=False
+    )
+
+    tickets.to_csv(
+        CLEAN_DIR / "tickets.csv",
+        index=False
+    )
+
+    usage.to_csv(
+        CLEAN_DIR / "monthly_usage.csv",
+        index=False
+    )
+
+    # Export rejected records
+    rejected_df = pd.DataFrame(
+        rejected,
+        columns=["entity", "record_id", "reason"]
+    )
+
+    rejected_df.to_csv(
+        OUTPUT_DIR / "rejected_rows.csv",
+        index=False
+    )
+
+    return stats
+
+
+def imputation_experiment(clean_df):
+    df = clean_df.copy()
+
+    # Keep only originally valid monthly charges
+    eligible = df.loc[
+        ~df["monthly_charges_inr_imputed"]
+    ].copy()
+
+    eligible = (
+        eligible
+        .sort_values("subscriber_id")
+        .reset_index(drop=True)
+    )
+
+    # Reproducible random sampling
+    rng = random.Random(7)
+
+    hidden_indices = rng.sample(
+        range(len(eligible)),
+        200
+    )
+
+    # Records used for evaluation
+    hidden = eligible.iloc[hidden_indices].copy()
+
+    # Remaining records used for imputation
+    reference = eligible.drop(
+        index=hidden_indices
+    ).copy()
+
+    actual = hidden["monthly_charges_inr"]
+
+    global_mean = reference[
+        "monthly_charges_inr"
+    ].mean()
+
+    mean_predictions = pd.Series(
+        global_mean,
+        index=hidden.index
+    )
+
+    global_median = reference[
+        "monthly_charges_inr"
+    ].median()
+
+    median_predictions = pd.Series(
+        global_median,
+        index=hidden.index
+    )
+
+    plan_medians = reference.groupby(
+        "plan_id"
+    )["monthly_charges_inr"].median()
+
+    plan_predictions = hidden[
+        "plan_id"
+    ].map(plan_medians)
+
+    predictions = {
+        "global_mean": mean_predictions,
+        "global_median": median_predictions,
+        "plan_median": plan_predictions
+    }
+
+    results = []
+
+    for strategy, predicted in predictions.items():
+
+        if predicted.isna().any():
+            raise ValueError(
+                f"Missing predictions for {strategy}"
+            )
+
+        mae = (actual - predicted).abs().mean()
+
+        results.append({
+            "strategy": strategy,
+            "mae_inr": round(float(mae), 2)
+        })
+
+    return pd.DataFrame(
+        results,
+        columns=["strategy", "mae_inr"]
+    )
 
 
 
@@ -453,8 +698,11 @@ def main():
 
     subscribers, plans = load_raw_data()
 
-    # Audit raw subscribers
-    audit_report = audit_subscribers(subscribers, plans)
+    # 1. Audit raw subscribers
+    audit_report = audit_subscribers(
+        subscribers,
+        plans
+    )
 
     audit_report.to_csv(
         OUTPUT_DIR / "audit_report.csv",
@@ -463,26 +711,43 @@ def main():
 
     print(audit_report.to_string(index=False))
 
-    # Validate raw subscribers
+    # 2. Validate raw subscribers
     raw_validation = validate_dataframe(
         subscribers,
         stage="raw"
     )
 
-    # Clean subscribers
-    clean_df, stats, rejected = clean_subscribers(
+    # 3. First complete cleaning run
+    stats = run_cleaning_pipeline(
         subscribers,
         plans
     )
 
-    clean_df.to_csv(
-        CLEAN_DIR / "subscribers.csv",
-        index=False
+    subscriber_path = CLEAN_DIR / "subscribers.csv"
+
+    hash_run1 = calculate_sha256(subscriber_path)
+
+    # 4. Second complete cleaning run
+    raw_again, plans_again = load_raw_data()
+
+    run_cleaning_pipeline(
+        raw_again,
+        plans_again
     )
 
-    # Read exported data as strings for validation
+    hash_run2 = calculate_sha256(subscriber_path)
+
+    # 5. Record reproducibility results
+    stats["sha256_run1"] = hash_run1
+    stats["sha256_run2"] = hash_run2
+
+    assert hash_run1 == hash_run2, (
+        "Cleaning pipeline is not reproducible"
+    )
+
+    # 6. Validate clean subscribers
     exported_df = pd.read_csv(
-        CLEAN_DIR / "subscribers.csv",
+        subscriber_path,
         dtype=str,
         keep_default_na=False
     )
@@ -492,7 +757,6 @@ def main():
         stage="clean"
     )
 
-    # Combine raw and clean validation
     validation_report = pd.concat(
         [raw_validation, clean_validation],
         ignore_index=True
@@ -503,13 +767,41 @@ def main():
         index=False
     )
 
+    # 7. Save cleaning statistics
+    with open(
+        OUTPUT_DIR / "clean_log.json",
+        "w",
+        encoding="utf-8"
+    ) as file:
+        json.dump(stats, file, indent=4)
+
+    # 8. Display results
     print("\nSchema validation:")
     print(validation_report.to_string(index=False))
 
-    print("\nSubscriber cleaning statistics:")
+    print("\nCleaning statistics:")
+    print(json.dumps(stats, indent=4))
 
-    for key, value in stats.items():
-        print(f"{key}: {value}")
+    print("\nReproducibility check: PASSED")
+
+    # 9. Run the imputation experiment
+    clean_df = pd.read_csv(
+        CLEAN_DIR / "subscribers.csv"
+    )
+
+    experiment_report = imputation_experiment(
+        clean_df
+    )
+
+    experiment_report.to_csv(
+        OUTPUT_DIR / "imputation_experiment.csv",
+        index=False
+    )
+
+    print("\nImputation experiment:")
+    print(
+        experiment_report.to_string(index=False)
+    )
 
 
 if __name__ == "__main__":
