@@ -123,14 +123,9 @@ Evidence: outputs/constraint_tests.csv
 
 ### Part A
 
-| Alternatives compared                              | Measured numbers and file                                                       | Choice      | What it costs                                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------ |
-| A-2: Global mean vs. global median vs. plan median | ₹194.38, ₹187.15 and ₹50.25 MAE respectively; outputs/imputation_experiment.csv | Plan median | Requires sufficient valid observations within each plan and reliable plan IDs. |
-
-### Part B
-
-| Answer | Alternatives compared  | Measured numbers and file                                                                                  | Choice                                | What it costs                                                                         |
-| ------ | ---------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
-| B-1    | SQLite, Pandas, DuckDB | q07: 0.008493s, 0.005852s, 0.020156s; q08: 0.032095s, 0.258857s, 0.023251s — outputs/engine_comparison.csv | DuckDB for large analytical workloads | Additional dependency, initialization overhead and unverified large-scale performance |
+| Answer | Alternatives compared                         | Measured numbers and file                                                                                  | Choice                                | What it costs                                                                         |
+| ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
+| A-2    | Global mean vs. global median vs. plan median | ₹194.38, ₹187.15 and ₹50.25 MAE respectively; outputs/imputation_experiment.csv                            | Plan median                           | Requires sufficient valid observations within each plan and reliable plan IDs.        |
+| B-1    | SQLite, Pandas, DuckDB                        | q07: 0.008493s, 0.005852s, 0.020156s; q08: 0.032095s, 0.258857s, 0.023251s — outputs/engine_comparison.csv | DuckDB for large analytical workloads | Additional dependency, initialization overhead and unverified large-scale performance |
 
 ## Decision Memo
